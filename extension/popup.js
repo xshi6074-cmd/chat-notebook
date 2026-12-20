@@ -15,6 +15,14 @@ async function refresh() {
     $('undo').disabled = !status.canUndo;
     $('clear').disabled = !status.count;
     $('status').textContent = `本对话 ${status.count} 处标记 · 仅保存在此浏览器`;
+    const diagnostic = status.diagnostics || {};
+    $('diagnostics').textContent = [
+      `版本：${status.version || '0.1.0'}`,
+      `识别正文：${diagnostic.messageParts ?? '未知'} 块`,
+      `选中文字：${diagnostic.selectionLength ?? '未知'} 字`,
+      `浮条可见：${diagnostic.toolbarVisible ? '是' : '否'}`,
+      `输入框焦点：${diagnostic.composerFocused ? '是' : '否'}`,
+    ].join('\n');
   } catch {
     $('toggle').disabled = true;
     $('toggle-label').textContent = '请打开 ChatGPT 网页';

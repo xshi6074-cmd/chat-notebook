@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Chat Notebook · 对话笔记",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minimum_chrome_version": "124",
   "description": "在 ChatGPT 原对话上划选高亮、隐藏废话。一键恢复原生界面；整理记录仅保存在本机。",
   "permissions": ["storage"],

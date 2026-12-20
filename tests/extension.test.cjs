@@ -22,11 +22,28 @@ async function select(selector, quote, occurrence = 0) {
     const last = nodes.find(n => end > n.start && end <= n.start + n.node.length);
     const range = document.createRange(); range.setStart(first.node, start - first.start); range.setEnd(last.node, end - last.start);
     const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
-    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    element.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
   }, { quote, occurrence });
   await ui().locator('[data-action="highlight"]').waitFor({ state: 'visible' });
 }
-async function action(name) { await ui().locator(`[data-action="${name}"]`).click(); }
+async function status() {
+  return worker.evaluate(async () => {
+    const tabs = await chrome.tabs.query({ url: 'https://chatgpt.com/*' });
+    return chrome.tabs.sendMessage(tabs[0].id, { kind: 'notebook:status' });
+  });
+}
+async function eventually(check, message) {
+  const deadline = Date.now() + 5000;
+  do { if (await check()) return; await page.waitForTimeout(30); } while (Date.now() < deadline);
+  assert.fail(message);
+}
+async function action(name) {
+  const before = JSON.stringify(await marks());
+  await ui().locator(`[data-action="${name}"]`).click();
+  if (['highlight', 'hide', 'undo', 'toggle', 'remove'].includes(name)) {
+    await eventually(async () => JSON.stringify(await marks()) !== before && !(await status()).busy, `Action ${name} completes and persists`);
+  }
+}
 async function marks() { return worker.evaluate(async () => (await chrome.storage.local.get(null))); }
 async function reset() {
   await worker.evaluate(() => chrome.storage.local.clear());
@@ -67,6 +84,42 @@ test('Notebook browser extension behavior', async t => {
     assert.equal(await page.locator('[data-message-id="assistant-1"] .markdown').innerHTML(), original);
     await page.locator('textarea').fill('原生输入仍然工作');
     assert.equal(await page.locator('textarea').inputValue(), '原生输入仍然工作');
+  });
+
+  await t.test('first real mouse drag exposes a clickable toolbar above the selection', async () => {
+    await reset();
+    const box = await page.locator('#p1').boundingBox();
+    await page.mouse.move(box.x + 3, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 170, box.y + box.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await ui().locator('[data-action="highlight"]').waitFor({ state: 'visible' });
+    assert.ok((await page.evaluate(() => getSelection().toString())).length > 0);
+    await action('highlight');
+    assert.equal(await page.evaluate(() => CSS.highlights.get('chat-notebook-yellow')?.size), 1);
+  });
+
+  await t.test('body selection survives retained composer focus, native event handlers and accessibility hiding', async () => {
+    await reset();
+    await page.evaluate(() => {
+      document.querySelector('textarea').focus();
+      document.querySelector('main').setAttribute('aria-hidden', 'true');
+      document.querySelector('main').addEventListener('mouseup', event => event.stopPropagation());
+    });
+    await select('#p1', '重要结论'); await action('hide');
+    assert.equal(await page.locator('[data-notebook-first]').textContent(), '重要结论');
+  });
+
+  await t.test('message containers without author attributes and multiple markdown parts remain selectable', async () => {
+    await reset();
+    await page.evaluate(() => {
+      for (const node of document.querySelectorAll('[data-message-author-role]')) node.removeAttribute('data-message-author-role');
+      const part = document.createElement('div'); part.className = 'markdown';
+      part.innerHTML = '<p id="extra-part">这是一块新的正文。</p>';
+      document.querySelector('[data-message-id="assistant-1"]').append(part);
+    });
+    await select('#extra-part', '新的正文'); await action('highlight');
+    assert.equal(await page.evaluate(() => CSS.highlights.get('chat-notebook-yellow')?.size), 1);
   });
 
   await t.test('hide collapses text, preserves original text, and unfolds on click', async () => {

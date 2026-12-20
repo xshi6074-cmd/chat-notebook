@@ -7,12 +7,16 @@
   const PREFIX = 'notebook:conversation:';
   const ROOT_ID = 'chat-notebook-root';
   const HIGHLIGHT = 'chat-notebook-yellow';
-  const MESSAGE = '[data-message-author-role]';
-  const EXCLUDED = 'button,textarea,input,select,script,style,svg,[contenteditable="true"],.katex,.MathJax,[aria-hidden="true"]';
+  const MESSAGE = '[data-message-author-role],[data-message-id]';
+  const TURN = '[data-testid^="conversation-turn-"]';
+  const CONTENT = '.markdown,.prose,[data-message-content],[data-testid="message-content"]';
+  const ARTICLE = 'main article,main [role="article"],[role="main"] article,[role="main"] [role="article"]';
+  const EXCLUDED = 'button,textarea,input,select,script,style,svg,[contenteditable="true"],.katex,.MathJax';
   let enabled = true, state = { marks: [], history: [] }, path = location.pathname;
   let host, shadow, style, toolbar, foldButton, toastNode, selected, foldSelection;
   let sources = [], collapsed = [], renderTimer, selectTimer, toastTimer;
   let busy = false, suppressSelectionUntil = 0, navigationVersion = 0, lastFoldBlock = null;
+  let selectionOrigin = null;
   const externalEdits = new WeakSet();
   const keyFor = value => PREFIX + value;
   const currentKey = () => keyFor(path);
@@ -29,17 +33,48 @@
     if (document.body) observer.observe(document.body, { childList: true, subtree: true, characterData: true });
   }
 
-  function messageRoot(element) {
-    const message = element?.closest?.(MESSAGE);
-    if (!message || message.closest('[contenteditable="true"]')) return null;
-    const root = message.querySelector('.markdown') || message.querySelector('.whitespace-pre-wrap') || message;
-    return { message, root };
+  function isEditor(element) {
+    return !!element?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])');
   }
 
-  function messageKey(message) {
-    if (message.dataset.messageId) return `id:${message.dataset.messageId}`;
+  function contentRoots(message) {
+    const roots = [...message.querySelectorAll(CONTENT)].filter(node => !node.querySelector(CONTENT));
+    if (roots.length) return roots;
+    return [message.querySelector('.whitespace-pre-wrap') || message];
+  }
+
+  function messageRoot(element) {
+    if (!element?.closest || isEditor(element)) return null;
+    const content = element.closest(CONTENT);
+    const message = element.closest(MESSAGE) || element.closest(TURN)
+      || content?.closest('article,[role="article"]')
+      || (element.closest('article,[role="article"]')?.closest('main,[role="main"]') ? element.closest('article,[role="article"]') : null)
+      || (content?.closest('main,[role="main"]') ? content : null);
+    if (!message || isEditor(message)) return null;
+    const roots = contentRoots(message);
+    const root = roots.find(node => node === element || node.contains(element)) || (element === message ? roots[0] : null);
+    return root ? { message, root } : null;
+  }
+
+  function messageKey(message, root) {
+    const id = message.dataset.messageId || message.closest('[data-message-id]')?.dataset.messageId;
     const turn = message.closest('[data-testid^="conversation-turn-"]');
-    return turn ? `turn:${turn.dataset.testid}:${message.dataset.messageAuthorRole}` : null;
+    let base;
+    if (id) base = `id:${id}`;
+    else if (turn) base = `turn:${turn.dataset.testid}:${message.dataset.messageAuthorRole || ''}`;
+    else {
+      const articles = [...document.querySelectorAll(ARTICLE)];
+      const articleIndex = articles.indexOf(message);
+      if (articleIndex >= 0) base = `article:${articleIndex}`;
+      else {
+        const contents = [...document.querySelectorAll(CONTENT)].filter(node => node.closest('main,[role="main"]'));
+        const index = contents.indexOf(message);
+        if (index < 0) return null;
+        base = `content:${index}`;
+      }
+    }
+    const part = contentRoots(message).indexOf(root);
+    return part > 0 ? `${base}::part:${part}` : base;
   }
 
   function textMap(root) {
@@ -65,7 +100,7 @@
     if (startElement?.closest?.(EXCLUDED) || endElement?.closest?.(EXCLUDED)) return null;
     const info = messageRoot(startElement), last = messageRoot(endElement);
     if (!info || !last || info.message !== last.message || !info.root.contains(range.startContainer) || !info.root.contains(range.endContainer)) return null;
-    const key = messageKey(info.message);
+    const key = messageKey(info.message, info.root);
     if (!key) return null;
     const map = textMap(info.root);
     let start = Infinity, end = -1;
@@ -80,7 +115,9 @@
     // Do not apply an incomplete selection across formula renderings or embedded widgets.
     if ([...info.root.querySelectorAll('.katex,.MathJax,iframe,img,video,canvas')].some(node => range.intersectsNode(node))) return null;
     const rects = [...range.getClientRects()];
-    const rect = rects.filter(r => r.width && r.height).at(-1) || range.getBoundingClientRect();
+    const bounding = range.getBoundingClientRect();
+    const rect = bounding.width && bounding.height ? bounding : rects.filter(r => r.width && r.height).at(-1);
+    if (!rect) return null;
     return {
       messageKey: key, start, end, quote: map.text.slice(start, end),
       prefix: map.text.slice(Math.max(0, start - 48), start), suffix: map.text.slice(end, end + 48),
@@ -89,7 +126,9 @@
   }
 
   function captureSelection() {
-    if (document.activeElement?.matches('input,textarea,select,[contenteditable="true"]')) return null;
+    // ChatGPT can retain/refocus its composer while the user selects response text.
+    // Actual pointer intent takes precedence over the keyboard-focus heuristic.
+    if (selectionOrigin === 'editor' || (selectionOrigin !== 'content' && isEditor(document.activeElement))) return null;
     const selection = getSelection();
     return selection?.rangeCount === 1 ? captureRange(selection.getRangeAt(0)) : null;
   }
@@ -121,8 +160,10 @@
 
   function allMessages() {
     const messages = new Map();
-    for (const message of document.querySelectorAll(MESSAGE)) {
-      const key = messageKey(message), info = messageRoot(message);
+    for (const element of document.querySelectorAll(`${MESSAGE},${CONTENT},${TURN},${ARTICLE}`)) {
+      if (element.matches(`${TURN},${ARTICLE}`) && element.querySelector(`${MESSAGE},${CONTENT}`)) continue;
+      const info = messageRoot(element);
+      const key = info && messageKey(info.message, info.root);
       if (key && info) messages.set(key, textMap(info.root));
     }
     return messages;
@@ -224,6 +265,7 @@
       <button class="fold" data-action="fold" title="折叠这段文字" aria-label="折叠这段文字" hidden>−</button>
       <div class="panel dock" role="toolbar" aria-label="对话笔记">
         <span class="brand">对话笔记</span><span class="count"></span><span class="divider"></span>
+        <button data-action="show-selection" title="为当前选区显示高亮和隐藏按钮">标记选区</button>
         <button data-action="undo" title="撤销上一次笔记操作">撤销</button>
         <button data-action="toggle" title="关闭笔记；Alt+Shift+N 或扩展图标重新开启">关闭</button>
       </div>
@@ -304,6 +346,11 @@
     if (busy) return;
     if (action === 'toggle') { await mutate({ type: 'toggle' }, SETTINGS); return; }
     if (action === 'undo') { await mutate({ type: 'undo' }); return; }
+    if (action === 'show-selection') {
+      selectionOrigin = 'content'; suppressSelectionUntil = 0;
+      if (!captureSelection()) { toast('请先在一条消息的正文里划选文字。'); return; }
+      selectionChanged(); return;
+    }
     const target = action === 'fold' ? foldSelection : selected;
     if (!target) return;
     if (!/\/c\/[^/]+/.test(path)) { toast('对话生成独立链接后，就可以保存整理记录。'); return; }
@@ -333,25 +380,39 @@
     selected = null;
   }
 
-  function selectionChanged() {
+  function selectionChanged(event) {
+    if (event?.composedPath?.().includes(host)) return;
+    const target = event?.target?.nodeType === Node.ELEMENT_NODE ? event.target : null;
+    if (target && isEditor(target)) {
+      selectionOrigin = 'editor'; selected = null;
+      if (toolbar) toolbar.hidden = true;
+      return;
+    }
+    if (target && ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].includes(event?.type) && messageRoot(target)) {
+      selectionOrigin = 'content';
+      // A new gesture must not be swallowed by suppression for the previous edit.
+      suppressSelectionUntil = 0;
+    }
     clearTimeout(selectTimer);
     selectTimer = setTimeout(() => {
       if (!enabled || !toolbar || Date.now() < suppressSelectionUntil) return;
       selected = captureSelection();
       if (!selected) { toolbar.hidden = true; return; }
+      if (selected.rect.bottom < 0 || selected.rect.top > innerHeight) { toolbar.hidden = true; return; }
       toolbar.hidden = false;
       const width = toolbar.offsetWidth, height = toolbar.offsetHeight;
       const left = Math.max(8, Math.min(innerWidth - width - 8, selected.rect.right - width));
-      let top = selected.rect.bottom + 10;
-      if (top + height > innerHeight - 8) top = Math.max(8, selected.rect.top - height - 10);
+      // Leave the area below the selection available for the native Ask ChatGPT menu.
+      let top = selected.rect.top - height - 12;
+      if (top < 8) top = Math.max(8, Math.min(innerHeight - height - 8, selected.rect.bottom + 10));
       toolbar.style.left = `${left}px`; toolbar.style.top = `${top}px`;
       if (foldButton) foldButton.hidden = true;
     }, 45);
   }
 
-  document.addEventListener('selectionchange', selectionChanged);
-  document.addEventListener('mouseup', selectionChanged);
-  document.addEventListener('keyup', event => { if (event.key === 'Escape') { if (toolbar) toolbar.hidden = true; if (foldButton) foldButton.hidden = true; } else selectionChanged(); });
+  document.addEventListener('selectionchange', selectionChanged, true);
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'focusin']) document.addEventListener(type, selectionChanged, true);
+  document.addEventListener('keyup', event => { if (event.key === 'Escape') { if (toolbar) toolbar.hidden = true; if (foldButton) foldButton.hidden = true; } else selectionChanged(event); }, true);
   document.addEventListener('pointermove', event => {
     if (!enabled || !foldButton || !toolbar?.hidden || busy) return;
     if (event.composedPath().includes(host)) return;
@@ -377,14 +438,15 @@
     const marker = event.target.closest?.('[data-notebook-first]');
     if (marker) { event.preventDefault(); void mutate({ type: 'remove', ids: [marker.dataset.notebookHidden] }); }
   });
-  addEventListener('scroll', () => { if (toolbar) toolbar.hidden = true; if (foldButton) foldButton.hidden = true; }, { passive: true, capture: true });
-  addEventListener('resize', () => { if (toolbar) toolbar.hidden = true; if (foldButton) foldButton.hidden = true; });
+  addEventListener('scroll', () => { selectionChanged(); if (foldButton) foldButton.hidden = true; }, { passive: true, capture: true });
+  addEventListener('resize', () => { selectionChanged(); if (foldButton) foldButton.hidden = true; });
 
   async function navigate() {
     if (location.pathname === path) return;
     const version = ++navigationVersion;
     observer.disconnect(); restoreHides(); path = location.pathname;
-    selected = foldSelection = null; if (toolbar) toolbar.hidden = true; if (foldButton) foldButton.hidden = true;
+    selected = foldSelection = null; selectionOrigin = null;
+    if (toolbar) toolbar.hidden = true; if (foldButton) foldButton.hidden = true;
     state = { marks: [], history: [] }; render();
     try {
       const saved = (await chrome.storage.local.get(currentKey()))[currentKey()];
@@ -402,7 +464,13 @@
   });
   chrome.runtime.onMessage.addListener((request, sender, reply) => {
     if (request?.kind === 'notebook:toggle') { mutate({ type: 'toggle' }, SETTINGS).then(ok => reply({ ok })); return true; }
-    if (request?.kind === 'notebook:status') { reply({ enabled, count: state.marks.length, canUndo: !!state.history?.length, path }); }
+    if (request?.kind === 'notebook:status') {
+      reply({ enabled, count: state.marks.length, canUndo: !!state.history?.length, busy, path,
+        version: '0.1.1', diagnostics: { messageParts: allMessages().size,
+          selectionLength: getSelection()?.toString().length || 0,
+          composerFocused: isEditor(document.activeElement), selectionOrigin,
+          toolbarVisible: !!toolbar && !toolbar.hidden } });
+    }
     if (request?.kind === 'notebook:undo') { mutate({ type: 'undo' }).then(ok => reply({ ok })); return true; }
     if (request?.kind === 'notebook:clear') { mutate({ type: 'clear' }).then(ok => reply({ ok })); return true; }
   });

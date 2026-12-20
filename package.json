@@ -1,6 +1,6 @@
 {
   "name": "notebook-overlay",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local browser extension for reversible ChatGPT highlighting and folding",
   "private": true,
   "directories": {

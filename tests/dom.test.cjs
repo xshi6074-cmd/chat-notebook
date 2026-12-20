@@ -53,7 +53,7 @@ function transport() {
   };
 }
 
-async function setup(t, network = transport(), id = 'page', url = 'https://chatgpt.com/c/notebook-test') {
+async function setup(t, network = transport(), id = 'page', url = 'https://chatgpt.com/c/notebook-test', beforeInstall) {
   const { Window } = await import('happy-dom');
   const window = new Window({ url, settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
   window.document.write(fixture);
@@ -63,6 +63,7 @@ async function setup(t, network = transport(), id = 'page', url = 'https://chatg
   // The DOM model has no layout. These rectangles enable the selection toolbar only.
   window.Range.prototype.getClientRects = () => [{ left: 100, right: 240, top: 100, bottom: 125, width: 140, height: 25 }];
   window.Range.prototype.getBoundingClientRect = () => ({ left: 100, right: 240, top: 100, bottom: 125, width: 140, height: 25 });
+  if (beforeInstall) beforeInstall(window);
   window.eval(content);
   await pause(40);
   t.after(async () => { network.detach(id); await window.happyDOM.abort(); window.close(); });
@@ -80,10 +81,7 @@ async function setup(t, network = transport(), id = 'page', url = 'https://chatg
     const last = nodes.find(n => end > n.start && end <= n.start + n.node.length);
     const range = document.createRange(); range.setStart(first.node, start - first.start); range.setEnd(last.node, end - last.start);
     window.getSelection().removeAllRanges(); window.getSelection().addRange(range);
-    document.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }));
-    // Plugin actions deliberately suppress stale selection events briefly.
-    await pause(560);
-    document.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }));
+    element.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }));
     await pause(70);
     assert.equal(root().querySelector('.toolbar').hidden, false);
   }
@@ -236,4 +234,102 @@ test('an ambiguous changed source is skipped instead of marking the wrong repeat
   await select('#p5', '重复词', 1); await action('hide');
   document.querySelector('#p5').textContent = '不同开头：重复词；重复词；重复词！'; await pause(220);
   assert.equal(document.querySelectorAll('[data-notebook-hidden]').length, 0);
+});
+
+test('selection still works if a native handler stops mouseup propagation', async t => {
+  const { window, document, select, action } = await setup(t);
+  document.querySelector('main').addEventListener('mouseup', event => event.stopPropagation());
+  await select('#p1', '重要结论'); await action('highlight');
+  assert.equal(window.CSS.highlights.get('chat-notebook-yellow').size, 1);
+});
+
+test('a genuine body selection works while the composer retains keyboard focus', async t => {
+  const { document, select, action } = await setup(t);
+  document.querySelector('textarea').focus();
+  await select('#p1', '重要结论'); await action('hide');
+  assert.equal(document.querySelector('[data-notebook-first]').textContent, '重要结论');
+});
+
+test('message-id-only containers are supported without a message-author-role attribute', async t => {
+  const { document, select, action } = await setup(t);
+  for (const el of document.querySelectorAll('[data-message-author-role]')) el.removeAttribute('data-message-author-role');
+  await pause(150);
+  await select('#p1', '重要结论'); await action('hide');
+  assert.equal(document.querySelector('[data-notebook-first]').textContent, '重要结论');
+});
+
+test('article and markdown fallback works when message data attributes are absent', async t => {
+  const { document, select, action } = await setup(t);
+  for (const el of document.querySelectorAll('[data-message-author-role],[data-message-id],[data-testid]')) {
+    el.removeAttribute('data-message-author-role'); el.removeAttribute('data-message-id'); el.removeAttribute('data-testid');
+  }
+  await pause(150);
+  await select('#p1', '重要结论'); await action('hide');
+  assert.equal(document.querySelector('[data-notebook-first]').textContent, '重要结论');
+});
+
+test('selection in a second markdown part does not fall back to the first part', async t => {
+  const { document, select, action, network } = await setup(t);
+  const extra = document.createElement('div'); extra.className = 'markdown';
+  extra.innerHTML = '<p id="second-part">另一块正文也需要可以高亮。</p>';
+  document.querySelector('[data-message-id="assistant-1"]').append(extra); await pause(150);
+  await select('#second-part', '需要可以高亮'); await action('highlight');
+  const saved = network.data()['notebook:conversation:/c/notebook-test'];
+  assert.equal(saved.marks.length, 1);
+  assert.equal(saved.marks[0].quote, '需要可以高亮');
+  assert.match(saved.marks[0].messageKey, /part/);
+});
+
+test('a second deliberate selection works immediately after a mark', async t => {
+  const { window, select, action } = await setup(t);
+  await select('#p1', '重要结论'); await action('highlight');
+  await select('#p3', '不需要的信息'); await action('highlight');
+  assert.equal(window.CSS.highlights.get('chat-notebook-yellow').size, 2);
+});
+
+test('another page extension cannot clear a new selection by bubbling scroll events', async t => {
+  const { window, document, select, root } = await setup(t);
+  await select('#p1', '重要结论');
+  document.dispatchEvent(new window.Event('scroll')); await pause(90);
+  assert.equal(root().querySelector('.toolbar').hidden, false);
+});
+
+test('an accessibility-hidden background remains selectable when it is visually visible', async t => {
+  const { document, select, action } = await setup(t);
+  document.querySelector('main').setAttribute('aria-hidden', 'true');
+  await select('#p1', '重要结论'); await action('hide');
+  assert.equal(document.querySelector('[data-notebook-first]').textContent, '重要结论');
+});
+
+test('manual mark control can recover a valid range without a selection event', async t => {
+  const { window, document, root, action } = await setup(t);
+  const range = document.createRange(), text = document.querySelector('#p1').firstChild;
+  range.setStart(text, 2); range.setEnd(text, 6);
+  window.getSelection().removeAllRanges(); window.getSelection().addRange(range);
+  const manual = root().querySelector('[data-action="show-selection"]');
+  assert.ok(manual, 'An explicit selection action remains available');
+  manual.click(); await pause(70);
+  assert.equal(root().querySelector('.toolbar').hidden, false);
+  await action('highlight');
+  assert.equal(window.CSS.highlights.get('chat-notebook-yellow').size, 1);
+});
+
+test('plain semantic articles remain editable without message or markdown classes', async t => {
+  const { document, select, action } = await setup(t);
+  for (const el of document.querySelectorAll('[data-message-author-role],[data-message-id],[data-testid],.markdown')) {
+    el.removeAttribute('data-message-author-role'); el.removeAttribute('data-message-id'); el.removeAttribute('data-testid');
+    if (el.classList.contains('markdown')) el.classList.remove('markdown');
+  }
+  await pause(150);
+  await select('#p1', '重要结论'); await action('hide');
+  assert.equal(document.querySelector('[data-notebook-first]').textContent, '重要结论');
+});
+
+test('native handlers installed first cannot swallow both selectionchange and mouseup', async t => {
+  const { window, select, action } = await setup(t, transport(), 'native-events', undefined, window => {
+    window.document.addEventListener('selectionchange', event => event.stopImmediatePropagation());
+    window.document.querySelector('main').addEventListener('mouseup', event => event.stopPropagation());
+  });
+  await select('#p1', '重要结论'); await action('highlight');
+  assert.equal(window.CSS.highlights.get('chat-notebook-yellow').size, 1);
 });
