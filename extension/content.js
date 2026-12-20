@@ -18,21 +18,31 @@
   let sources = [], collapsed = [], hiddenAssets = [], renderTimer, selectTimer, toastTimer;
   let busy = false, suppressSelectionUntil = 0, navigationVersion = 0;
   let selectionOrigin = null;
+  let toolbarRange = null, toolbarAnchor = null, toolbarHover = false, toolbarPressed = false;
   const externalEdits = new WeakSet();
   const keyFor = value => PREFIX + value;
   const currentKey = () => keyFor(path);
   const observer = new MutationObserver(records => {
     if (!enabled) return;
     if (records.every(r => r.target === host || host?.contains(r.target))) return;
-    if (!state.marks.length && host?.isConnected) { if (toolbar && !toolbar.hidden) selectionChanged(); return; }
     for (const record of records) {
       if (record.type === 'characterData' && sources.some(source => source.original === record.target)) externalEdits.add(record.target);
     }
+    if (activeModal()) { if (toolbar) toolbar.hidden = true; toolbarHover = toolbarPressed = false; toolbarRange = toolbarAnchor = null; return; }
+    if (!state.marks.length && host?.isConnected) { if (toolbar && !toolbar.hidden) selectionChanged(); return; }
     scheduleRender();
   });
 
   function observe() {
-    if (document.body) observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    if (document.body) observer.observe(document.body, { childList: true, subtree: true, characterData: true,
+      attributes:true, attributeFilter:['open','aria-modal','hidden','data-state'] });
+  }
+
+  function activeModal() {
+    return [...document.querySelectorAll('dialog[open],[role="dialog"][aria-modal="true"]')].find(element => {
+      const style = getComputedStyle(element);
+      return !element.hidden && element.getAttribute('aria-hidden') !== 'true' && style.display !== 'none' && style.visibility !== 'hidden';
+    });
   }
 
   function isEditor(element) {
@@ -127,7 +137,10 @@
     // Actual pointer intent takes precedence over the keyboard-focus heuristic.
     if (selectionOrigin === 'editor' || (selectionOrigin !== 'content' && isEditor(document.activeElement))) return null;
     const selection = getSelection();
-    return selection?.rangeCount === 1 ? captureRange(selection.getRangeAt(0)) : null;
+    if (selection?.rangeCount !== 1) return null;
+    const range = selection.getRangeAt(0), modal = activeModal();
+    if (modal && !modal.contains(range.commonAncestorContainer)) return null;
+    return captureRange(range);
   }
 
   function resolve(mark, text) {
@@ -307,12 +320,8 @@
       </div>
       <div class="toast" role="status" hidden></div>`;
     toolbar = shadow.querySelector('.toolbar'); toastNode = shadow.querySelector('.toast');
-    shadow.addEventListener('pointerdown', event => { if (event.target.closest('button')) event.preventDefault(); });
-    shadow.addEventListener('mousedown', event => { if (event.target.closest('button')) event.preventDefault(); });
-    shadow.addEventListener('click', event => {
-      const action = event.target.closest('[data-action]')?.dataset.action;
-      if (action) void perform(action);
-    });
+    toolbar.addEventListener('pointerenter', () => { toolbarHover = true; });
+    toolbar.addEventListener('pointerleave', () => { if (!toolbarPressed) toolbarHover = false; });
     document.body.append(host);
     updateUI();
   }
@@ -329,14 +338,18 @@
     clearTimeout(toastTimer); toastTimer = setTimeout(() => { if (toastNode) toastNode.hidden = true; }, 3500);
   }
 
-  function render() {
-    clearTimeout(renderTimer); observer.disconnect();
+  function render(force = false) {
+    clearTimeout(renderTimer);
+    // Native image/dialog transitions own their DOM. Replay only after they close,
+    // except for an explicit command initiated by the user in this extension.
+    if (enabled && !force && activeModal()) { if (toolbar) toolbar.hidden = true; toolbarHover = toolbarPressed = false; toolbarRange = toolbarAnchor = null; observe(); return; }
+    observer.disconnect();
     const selection = enabled && sources.length ? captureSelection() : null;
     restoreHides();
     if (globalThis.CSS?.highlights) CSS.highlights.delete(HIGHLIGHT);
     if (!enabled) {
       host?.remove(); style?.remove(); host = shadow = toolbar = toastNode = null;
-      selected = null; observe(); return;
+      selected = toolbarRange = toolbarAnchor = null; toolbarHover = toolbarPressed = false; observe(); return;
     }
     installStyle(); makeUI();
     const map = textMap(document.body), highlightRanges = [];
@@ -370,7 +383,7 @@
       if (!response?.ok) throw new Error(response?.error || '扩展没有响应');
       if (key === SETTINGS) enabled = response.value.enabled;
       else if (key === currentKey()) state = response.value;
-      render();
+      render(true);
       return true;
     } catch (error) {
       toast(`未能保存，操作未生效。${error.message}`);
@@ -378,11 +391,11 @@
     } finally { busy = false; updateUI(); }
   }
 
-  async function perform(action) {
+  async function perform(action, actionAnchor = selected) {
     if (busy) return;
     if (action === 'toggle') { await mutate({ type: 'toggle' }, SETTINGS); return; }
     if (action === 'undo') { await mutate({ type: 'undo' }); return; }
-    const target = selected;
+    const target = actionAnchor;
     if (!target) return;
     const map = textMap(document.body);
     const legacy = state.marks.some(mark => mark.messageKey !== DOCUMENT_KEY) ? allMessages() : new Map();
@@ -392,8 +405,11 @@
     const overlaps = state.marks.filter(m => {
       const at = documentPositions(m, map, legacy); return at && at[0] < end && at[1] > start;
     });
-    suppressSelectionUntil = Date.now() + 500;
+    suppressSelectionUntil = Infinity;
+    clearTimeout(selectTimer);
     toolbar.hidden = true;
+    toolbarHover = toolbarPressed = false;
+    toolbarRange = toolbarAnchor = null;
     if (action === 'remove') {
       if (overlaps.length) await mutate({ type: 'remove', ids: overlaps.map(m => m.id) });
       else toast('选区内没有标记。');
@@ -412,9 +428,10 @@
 
   function selectionChanged(event) {
     if (event?.composedPath?.().includes(host)) return;
+    if (toolbarHover || toolbarPressed) return;
     const target = event?.target?.nodeType === Node.ELEMENT_NODE ? event.target : null;
     if (target && isEditor(target)) {
-      selectionOrigin = 'editor'; selected = null;
+      selectionOrigin = 'editor'; selected = toolbarAnchor = toolbarRange = null;
       if (toolbar) toolbar.hidden = true;
       return;
     }
@@ -426,9 +443,16 @@
     clearTimeout(selectTimer);
     selectTimer = setTimeout(() => {
       if (!enabled || !toolbar || Date.now() < suppressSelectionUntil) return;
+      if (toolbarHover || toolbarPressed) return;
       selected = captureSelection();
-      if (!selected) { toolbar.hidden = true; return; }
+      if (!selected) { toolbar.hidden = true; toolbarAnchor = toolbarRange = null; return; }
       if (selected.rect.bottom < 0 || selected.rect.top > innerHeight) { toolbar.hidden = true; return; }
+      const nativeRange = getSelection().getRangeAt(0);
+      const sameRange = toolbarRange && toolbarRange.start === nativeRange.startContainer && toolbarRange.startOffset === nativeRange.startOffset
+        && toolbarRange.end === nativeRange.endContainer && toolbarRange.endOffset === nativeRange.endOffset;
+      toolbarAnchor = { ...selected };
+      if (!toolbar.hidden && sameRange && !['scroll','resize'].includes(event?.type)) return;
+      toolbarRange = { start:nativeRange.startContainer, startOffset:nativeRange.startOffset, end:nativeRange.endContainer, endOffset:nativeRange.endOffset };
       toolbar.hidden = false;
       const width = toolbar.offsetWidth, height = toolbar.offsetHeight;
       let left = Math.max(8, Math.min(innerWidth - width - 8, selected.rect.left));
@@ -450,9 +474,26 @@
   }
 
   document.addEventListener('selectionchange', selectionChanged, true);
+  // Limit event isolation to our own menu. In particular, document-level native
+  // outside-click handlers must not refocus the composer before our click runs.
+  for (const type of ['pointerdown','mousedown','pointerup','mouseup','click','dblclick']) {
+    window.addEventListener(type, event => {
+      const path = event.composedPath();
+      if (!host || !path.includes(host)) return;
+      const button = path.find(node => node?.matches?.('button[data-action]'));
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (['pointerdown','mousedown'].includes(type)) toolbarPressed = true;
+      if (['pointerup','mouseup'].includes(type)) toolbarPressed = false;
+      if (type === 'click' && button && !button.disabled) {
+        const anchor = toolbarAnchor || selected;
+        toolbarHover = toolbarPressed = false;
+        void perform(button.dataset.action, anchor);
+      }
+    }, true);
+  }
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'focusin']) document.addEventListener(type, selectionChanged, true);
   document.addEventListener('keyup', event => {
-    if (event.key === 'Escape') { suppressSelectionUntil = Infinity; if (toolbar) toolbar.hidden = true; }
+    if (event.key === 'Escape') { suppressSelectionUntil = Infinity; toolbarHover = toolbarPressed = false; toolbarRange = toolbarAnchor = null; if (toolbar) toolbar.hidden = true; }
     else { if (event.shiftKey) suppressSelectionUntil = 0; selectionChanged(event); }
   }, true);
   document.addEventListener('click', event => {
@@ -466,8 +507,8 @@
     const marker = event.target.closest?.('[data-notebook-first]');
     if (marker) { event.preventDefault(); void mutate({ type: 'remove', ids: JSON.parse(marker.dataset.notebookIds || JSON.stringify([marker.dataset.notebookHidden])) }); }
   });
-  addEventListener('scroll', () => selectionChanged(), { passive: true, capture: true });
-  addEventListener('resize', () => selectionChanged());
+  addEventListener('scroll', event => selectionChanged(event), { passive: true, capture: true });
+  addEventListener('resize', event => selectionChanged(event));
 
   async function navigate() {
     if (location.pathname === path) return;
@@ -494,7 +535,7 @@
     if (request?.kind === 'notebook:toggle') { mutate({ type: 'toggle' }, SETTINGS).then(ok => reply({ ok })); return true; }
     if (request?.kind === 'notebook:status') {
       reply({ enabled, count: state.marks.length, canUndo: !!state.history?.length, busy, path,
-        version: '0.1.2', diagnostics: { scope: 'native-selection',
+        version: '0.1.3', diagnostics: { scope: 'native-selection',
           selectionLength: getSelection()?.toString().length || 0,
           composerFocused: isEditor(document.activeElement), selectionOrigin,
           toolbarVisible: !!toolbar && !toolbar.hidden } });

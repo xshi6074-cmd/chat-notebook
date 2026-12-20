@@ -427,3 +427,60 @@ test('Escape dismisses the selection menu until a new selection gesture', async 
   await select('#p3', '不需要的信息');
   assert.equal(root().querySelector('.toolbar').hidden, false);
 });
+
+test('an already open toolbar does not chase a moving native selection popup', async t => {
+  const { window, document, select, root } = await setup(t);
+  let x = 140;
+  const ask = document.createElement('button'); ask.textContent = 'Ask ChatGPT';
+  ask.getBoundingClientRect = () => ({ left:x, right:x+120, top:80, bottom:116, width:120, height:36 });
+  document.body.append(ask);
+  await select('#p1', '重要结论');
+  const initial = [root().querySelector('.toolbar').style.left, root().querySelector('.toolbar').style.top];
+  x = 440;
+  document.body.append(document.createElement('div'));
+  document.dispatchEvent(new window.Event('selectionchange')); await pause(250);
+  assert.deepEqual([root().querySelector('.toolbar').style.left, root().querySelector('.toolbar').style.top], initial);
+});
+
+test('native document capture handlers do not steal a toolbar click or clear its action', async t => {
+  const { window, document, select, root, network } = await setup(t, transport(), 'capture-click', undefined, window => {
+    window.nativeOutsideCalls = 0;
+    window.document.addEventListener('pointerdown', () => {
+      window.nativeOutsideCalls++;
+      window.getSelection().removeAllRanges(); window.document.querySelector('textarea').focus();
+    }, true);
+  });
+  await select('#p1', '重要结论');
+  const button = root().querySelector('[data-action="highlight"]');
+  button.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles:true, composed:true, button:0 }));
+  button.dispatchEvent(new window.MouseEvent('pointerup', { bubbles:true, composed:true, button:0 }));
+  button.click(); await pause(250);
+  assert.equal(window.nativeOutsideCalls, 0);
+  assert.equal(network.data()['notebook:conversation:/c/notebook-test']?.marks.length, 1);
+  document.querySelector('#native-comment').dispatchEvent(new window.MouseEvent('pointerdown', { bubbles:true, composed:true }));
+  assert.equal(window.nativeOutsideCalls, 1, 'native interactions outside our UI still reach their handlers');
+});
+
+test('image dialogs do not trigger automatic reconstruction of existing hidden text', async t => {
+  const { window, document, select, action } = await setup(t);
+  await select('#p1', '重要结论'); await action('hide');
+  const marker = document.querySelector('[data-notebook-first]');
+  const dialog = document.createElement('div'); dialog.setAttribute('role','dialog'); dialog.setAttribute('aria-modal','true');
+  dialog.innerHTML = '<img alt="图片预览"><button>关闭图片</button><p>原生查看器正在加载。</p>';
+  const before = dialog.innerHTML; document.body.append(dialog); await pause(250);
+  assert.ok(document.querySelector('[data-notebook-first]') === marker, 'native dialog opening must not rewrite the reading DOM');
+  assert.equal(dialog.innerHTML, before);
+  dialog.remove(); await pause(250);
+  assert.ok(document.querySelector('[data-notebook-first]'));
+  await action('toggle');
+  assert.equal(document.querySelector('#p1').textContent, '保留重要结论，隐藏重复废话，让原生评论照常使用。');
+  assert.equal(window.CSS.highlights.has('chat-notebook-yellow'), false);
+});
+
+test('an image viewer does not inherit an old selection menu from the page behind it', async t => {
+  const { document, select, root } = await setup(t);
+  await select('#p1', '重要结论');
+  const dialog = document.createElement('div'); dialog.setAttribute('role','dialog'); dialog.setAttribute('aria-modal','true');
+  dialog.textContent = '原生图片查看器'; document.body.append(dialog); await pause(250);
+  assert.equal(root().querySelector('.toolbar').hidden, true);
+});

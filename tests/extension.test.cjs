@@ -211,13 +211,13 @@ test('Notebook browser extension behavior', async t => {
     await reset();
     assert.equal(await ui().locator('.dock').count(), 0);
     assert.equal(await ui().locator('button:visible').count(), 0);
-    await select('#p1', '重要结论');
     await page.evaluate(() => {
       const ask = document.createElement('button'); ask.id = 'native-ask'; ask.textContent = 'Ask ChatGPT';
       ask.style.cssText = 'position:fixed;left:24px;top:50px;width:140px;height:36px;z-index:1000';
       ask.addEventListener('mousedown', event => event.preventDefault());
       document.body.append(ask);
     });
+    await select('#p1', '重要结论');
     await eventually(async () => {
       const ask = await page.locator('#native-ask').boundingBox(), bar = await ui().locator('.toolbar').boundingBox();
       return bar && bar.x >= ask.x + ask.width && Math.abs(bar.y - ask.y) < 2;
@@ -261,6 +261,69 @@ test('Notebook browser extension behavior', async t => {
     });
     await select('#visible-formula', 'x²'); await action('highlight');
     assert.equal(await page.evaluate(() => CSS.highlights.get('chat-notebook-yellow')?.size), 1);
+  });
+
+  await t.test('native outside-click capture and popup movement do not steal or move a menu action', async () => {
+    await reset();
+    await page.evaluate(() => {
+      window.outsideCalls = 0;
+      document.addEventListener('pointerdown', () => {
+        window.outsideCalls++; getSelection().removeAllRanges(); document.querySelector('textarea').focus();
+      }, true);
+      const ask = document.createElement('button'); ask.id='moving-ask'; ask.textContent='Ask ChatGPT';
+      ask.style.cssText='position:fixed;left:24px;top:50px;width:140px;height:36px'; document.body.append(ask);
+    });
+    await select('#p1', '重要结论');
+    const before = await ui().locator('.toolbar').boundingBox();
+    const button = await ui().locator('[data-action="highlight"]').boundingBox();
+    await page.mouse.move(button.x + button.width/2, button.y + button.height/2);
+    await page.evaluate(() => { document.querySelector('#moving-ask').style.left='440px';document.body.append(document.createElement('div')); });
+    await page.waitForTimeout(250);
+    const after = await ui().locator('.toolbar').boundingBox();
+    assert.ok(Math.abs(before.x-after.x)<1 && Math.abs(before.y-after.y)<1, 'button stays under the pointer');
+    await action('highlight');
+    assert.equal(await page.evaluate(() => window.outsideCalls), 0);
+    assert.equal((await status()).count, 1);
+    await page.waitForTimeout(600);
+    await page.evaluate(() => document.body.append(document.createElement('div')));
+    await page.waitForTimeout(200);
+    assert.equal(await ui().locator('.toolbar').isVisible(), false, 'completed action does not spring back');
+    await page.locator('#native-comment').click();
+    assert.equal(await page.evaluate(() => window.outsideCalls), 1, 'native controls still receive their own interactions');
+  });
+
+  await t.test('opening and closing an image viewer preserves native dialog DOM and reading marks', async () => {
+    await reset();
+    await select('#p1','重要结论'); await action('hide');
+    await page.evaluate(() => {
+      window.readingMarker=document.querySelector('[data-notebook-first]'); window.viewerClicks=0;
+      const open=document.createElement('button');open.id='open-viewer';open.textContent='放大图片';
+      open.addEventListener('click',()=>{
+        window.viewerClicks++;
+        const dialog=document.createElement('dialog');dialog.id='image-viewer';
+        dialog.innerHTML='<p>原生图片查看器</p><img width="200" height="120" alt="图片" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"><button id="close-viewer">关闭图片</button>';
+        document.body.append(dialog);dialog.showModal();
+        dialog.querySelector('#close-viewer').addEventListener('click',()=>{dialog.close();dialog.remove();});
+      });
+      document.body.append(open);
+    });
+    // Let the unrelated button insertion settle, then record the current marker.
+    await page.waitForTimeout(200);
+    await page.evaluate(()=>window.readingMarker=document.querySelector('[data-notebook-first]'));
+    await page.locator('#open-viewer').click();
+    await page.locator('#image-viewer').waitFor();
+    const nativeMarkup=await page.locator('#image-viewer').innerHTML();
+    await page.waitForTimeout(250);
+    assert.equal(await page.evaluate(()=>document.querySelector('[data-notebook-first]')===window.readingMarker), true);
+    assert.equal(await page.locator('#image-viewer').innerHTML(),nativeMarkup);
+    assert.equal(await page.evaluate(()=>window.viewerClicks),1);
+    assert.equal(await ui().locator('.toolbar').isVisible(),false);
+    await page.locator('#close-viewer').click();
+    await page.locator('#image-viewer').waitFor({state:'detached'});
+    await page.locator('[data-notebook-first]').waitFor();
+    assert.equal((await status()).count,1);
+    await page.locator('[data-notebook-first]').click();
+    await eventually(async()=>await page.locator('[data-notebook-first]').count()===0,'original text unfolds after viewer closes');
   });
   assert.deepEqual(errors, []);
 });

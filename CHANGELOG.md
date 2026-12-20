@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3
+
+- Keep an open menu at a stable position for the same native Range; stop following later native-popup movement while the user approaches or presses a button.
+- Isolate pointer/mouse events originating in the extension menu at the window capture boundary, preserving the saved action anchor and leaving other native controls untouched.
+- Keep a completed action dismissed until a new selection gesture rather than reopening after a short timeout.
+- Pause automatic reading-DOM reconstruction during native modal/image-viewer transitions, and suppress stale underlay selection menus while a modal is active.
+- Add regression scenarios for native outside-click handlers, moving popup coordinates, and opening/closing a native image dialog. These are compatibility fixes, not evidence of or a bypass for an anti-extension mechanism.
+
 ## 0.1.2
 
 - Remove the permanent corner dock and paragraph-hover button. Selection actions now appear next to the selection, adjacent to the native Ask ChatGPT control when available, and dismiss when the selection clears.
