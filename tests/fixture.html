@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>Notebook compatibility fixture</title>
+<style>
+body{font:18px/1.8 system-ui;margin:0;background:#faf9f5;color:#222}main{max-width:760px;margin:36px auto 160px}article{margin:24px 0;padding:20px;background:white;border:1px solid #ddd;border-radius:16px}p{margin:12px 0}textarea{position:fixed;bottom:12px;left:20%;width:60%;height:65px}#native-menu{position:fixed;top:5px;right:10px}button{cursor:pointer}pre{white-space:pre-wrap}
+</style>
+<main>
+<article data-testid="conversation-turn-0"><div data-message-id="user-1" data-message-author-role="user"><div class="whitespace-pre-wrap">我们需要一个可以整理聊天内容的笔记本。</div></div></article>
+<article data-testid="conversation-turn-1"><div data-message-id="assistant-1" data-message-author-role="assistant"><div class="markdown">
+<p id="p1">保留重要结论，隐藏重复废话，让原生评论照常使用。</p>
+<p id="p2">跨过<strong>加粗文字</strong>和<a id="native-link" href="#destination">原生链接</a>，也可以连续划选。</p>
+<p id="p3">前半句。整段不需要的信息。后半句。</p>
+<p id="p4">另一段可以折叠的说明文字。</p>
+<p id="p5">重复词，重复词，重复词。</p>
+<pre><code id="code">const answer = 42;
+console.log(answer);</code></pre>
+<p id="last">最后这段要保留。</p>
+</div></div><button id="native-copy">复制原文</button></article>
+<div id="destination">原生链接目标</div>
+</main>
+<div id="native-menu"><button id="native-comment">原生评论</button><output id="native-result"></output></div>
+<textarea aria-label="发送消息" placeholder="原生输入框"></textarea>
+<script>
+window.nativeSelected='';
+document.addEventListener('selectionchange',()=>{const text=getSelection().toString();if(text)window.nativeSelected=text;});
+document.querySelector('#native-comment').addEventListener('mousedown',e=>e.preventDefault());
+document.querySelector('#native-comment').addEventListener('click',()=>{document.querySelector('#native-result').textContent=window.nativeSelected;});
+document.querySelector('#native-copy').addEventListener('click',()=>{window.nativeCopied=document.querySelector('[data-message-id="assistant-1"] .markdown').textContent;});
+window.navigateConversation=(path)=>history.pushState({},'',path);
+</script></html>

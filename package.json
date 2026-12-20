@@ -1,0 +1,23 @@
+{
+  "name": "notebook-overlay",
+  "version": "0.1.0",
+  "description": "Local browser extension for reversible ChatGPT highlighting and folding",
+  "private": true,
+  "directories": {
+    "doc": "docs",
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "node --test tests/dom.test.cjs",
+    "test:browser": "node --test tests/extension.test.cjs",
+    "check": "node --check extension/content.js && node --check extension/background.js && node --check extension/popup.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "UNLICENSED",
+  "type": "commonjs",
+  "devDependencies": {
+    "happy-dom": "^21.0.4",
+    "playwright": "^1.66.1"
+  }
+}
