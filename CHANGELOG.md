@@ -9,6 +9,7 @@ Fixes for the reported first-use failure where selecting text only opens ChatGPT
 - Keep visually visible text eligible when a native popover applies `aria-hidden` to the background.
 - Allow immediate consecutive selections and reposition the toolbar after scrolling instead of permanently hiding it.
 - Place the toolbar above the selection to leave room below for Ask ChatGPT.
+- Give the unfold marker its own measurable hit area; the first Chromium run caught its previous zero-height inline box.
 - Add an explicit “标记选区” control and local, text-free diagnostics in the extension popup.
 - Add regression scenarios and a Chromium integration workflow; preserve the v0.1.0 source in repository history.
 

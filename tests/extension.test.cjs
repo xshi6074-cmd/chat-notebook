@@ -67,6 +67,7 @@ test('Notebook browser extension behavior', async t => {
     viewport: { width: 1280, height: 1000 },
   });
   t.after(async () => { await context.close(); fs.rmSync(temp, { recursive: true, force: true }); });
+  context.setDefaultTimeout(5000);
   await context.route('https://chatgpt.com/**', r => r.fulfill({ contentType: 'text/html', body: fixture }));
   worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
   page = await context.newPage();

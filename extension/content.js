@@ -234,7 +234,7 @@
     style.textContent = `
       ::highlight(${HIGHLIGHT}) { background-color: #f6d86b99; }
       [data-notebook-hidden]:not([data-notebook-first]),[data-notebook-collapsed] { display:none !important; }
-      [data-notebook-first] { font-size:0 !important; line-height:0 !important; user-select:none !important; cursor:pointer; vertical-align:baseline; }
+      [data-notebook-first] { display:inline-flex !important; align-items:center; justify-content:center; min-width:28px; height:20px; font-size:0 !important; line-height:0 !important; user-select:none !important; cursor:pointer; vertical-align:baseline; }
       [data-notebook-first]::before { content:'···'; display:inline-block; font:700 12px/18px system-ui; letter-spacing:2px; padding:0 7px; margin:0 3px; border:1px solid #9a978c55; border-radius:6px; color:inherit; background:#a19d8b18; vertical-align:2px; }
       [data-notebook-first]:hover::before { background:#e9c75e66; }
       [data-notebook-first]:focus-visible { outline:2px solid #b59030; outline-offset:3px; }
