@@ -24,6 +24,7 @@
   const observer = new MutationObserver(records => {
     if (!enabled) return;
     if (records.every(r => r.target === host || host?.contains(r.target))) return;
+    if (!state.marks.length && host?.isConnected) { if (toolbar && !toolbar.hidden) selectionChanged(); return; }
     for (const record of records) {
       if (record.type === 'characterData' && sources.some(source => source.original === record.target)) externalEdits.add(record.target);
     }
@@ -330,7 +331,7 @@
 
   function render() {
     clearTimeout(renderTimer); observer.disconnect();
-    const selection = enabled ? captureSelection() : null;
+    const selection = enabled && sources.length ? captureSelection() : null;
     restoreHides();
     if (globalThis.CSS?.highlights) CSS.highlights.delete(HIGHLIGHT);
     if (!enabled) {
@@ -450,7 +451,10 @@
 
   document.addEventListener('selectionchange', selectionChanged, true);
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'focusin']) document.addEventListener(type, selectionChanged, true);
-  document.addEventListener('keyup', event => { if (event.key === 'Escape') { if (toolbar) toolbar.hidden = true; } else selectionChanged(event); }, true);
+  document.addEventListener('keyup', event => {
+    if (event.key === 'Escape') { suppressSelectionUntil = Infinity; if (toolbar) toolbar.hidden = true; }
+    else { if (event.shiftKey) suppressSelectionUntil = 0; selectionChanged(event); }
+  }, true);
   document.addEventListener('click', event => {
     const marker = event.target.closest?.('[data-notebook-first]');
     if (!enabled || !marker || busy) return;

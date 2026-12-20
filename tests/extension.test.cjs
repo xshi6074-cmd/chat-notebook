@@ -222,6 +222,14 @@ test('Notebook browser extension behavior', async t => {
       const ask = await page.locator('#native-ask').boundingBox(), bar = await ui().locator('.toolbar').boundingBox();
       return bar && bar.x >= ask.x + ask.width && Math.abs(bar.y - ask.y) < 2;
     }, 'popup follows the native selection control');
+    await page.evaluate(() => { window.testNativeRange = getSelection().getRangeAt(0); document.body.append(document.createElement('div')); });
+    await page.waitForTimeout(250);
+    assert.equal(await page.evaluate(() => getSelection().getRangeAt(0) === window.testNativeRange), true);
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => document.querySelector('#native-ask').remove());
+    await page.waitForTimeout(250);
+    assert.equal(await ui().locator('.toolbar').isVisible(), false);
+    await select('#p3', '不需要的信息');
     await page.evaluate(() => { getSelection().removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); });
     await ui().locator('.toolbar').waitFor({ state: 'hidden' });
     assert.equal(await ui().locator('button:visible').count(), 0);

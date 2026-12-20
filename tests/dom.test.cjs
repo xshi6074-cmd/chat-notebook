@@ -409,3 +409,21 @@ test('a new chat does not need a generated conversation URL before marking', asy
   await select('#p1', '重要结论'); await action('highlight');
   assert.equal(window.CSS.highlights.get('chat-notebook-yellow').size, 1);
 });
+
+test('opening an unrelated native popover does not replace the browser selection range', async t => {
+  const { window, document, select } = await setup(t);
+  await select('#p1', '重要结论');
+  const range = window.getSelection().getRangeAt(0);
+  document.body.append(document.createElement('div')); await pause(250);
+  assert.ok(window.getSelection().getRangeAt(0) === range, 'native selection range identity survives');
+});
+
+test('Escape dismisses the selection menu until a new selection gesture', async t => {
+  const { window, document, select, root } = await setup(t);
+  await select('#p1', '重要结论');
+  document.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Escape', bubbles: true }));
+  document.body.append(document.createElement('div')); await pause(300);
+  assert.equal(root().querySelector('.toolbar').hidden, true);
+  await select('#p3', '不需要的信息');
+  assert.equal(root().querySelector('.toolbar').hidden, false);
+});

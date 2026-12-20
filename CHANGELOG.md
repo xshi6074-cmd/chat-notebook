@@ -8,6 +8,7 @@
 - Hide fully selected inline media such as link favicons together with selected text; undo/unfold restores the original elements and markup.
 - Coalesce overlapping hidden ranges rather than refusing the next selection.
 - Keep the global toggle and an always-accessible undo action in the extension popup.
+- Preserve the native Range when no hidden text needs reconstruction, and keep Escape dismissal in effect until a new selection gesture.
 - Update tests whose single-message rejection and permanent-control expectations were explicitly superseded by the requested interaction.
 
 ## 0.1.1
