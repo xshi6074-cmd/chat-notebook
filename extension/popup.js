@@ -18,7 +18,7 @@ async function refresh() {
     const diagnostic = status.diagnostics || {};
     $('diagnostics').textContent = [
       `版本：${status.version || '0.1.0'}`,
-      `识别正文：${diagnostic.messageParts ?? '未知'} 块`,
+      `定位方式：${diagnostic.scope === 'native-selection' ? '浏览器选区' : '旧版消息定位'}`,
       `选中文字：${diagnostic.selectionLength ?? '未知'} 字`,
       `浮条可见：${diagnostic.toolbarVisible ? '是' : '否'}`,
       `输入框焦点：${diagnostic.composerFocused ? '是' : '否'}`,

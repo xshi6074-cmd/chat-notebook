@@ -10,6 +10,7 @@ const fixture = fs.readFileSync(path.join(__dirname, 'fixture.html'), 'utf8');
 let context, page, worker, original, temp;
 const ui = () => page.locator('#chat-notebook-root');
 async function select(selector, quote, occurrence = 0) {
+  await page.locator(selector).scrollIntoViewIfNeeded();
   await page.locator(selector).evaluate((element, { quote, occurrence }) => {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     const nodes = []; let node, text = '';
@@ -39,7 +40,9 @@ async function eventually(check, message) {
 }
 async function action(name) {
   const before = JSON.stringify(await marks());
-  await ui().locator(`[data-action="${name}"]`).click();
+  if (name === 'toggle') await toggleFromExtension();
+  else if (name === 'undo') await toggleFromExtension('notebook:undo');
+  else await ui().locator(`[data-action="${name}"]`).click();
   if (['highlight', 'hide', 'undo', 'toggle', 'remove'].includes(name)) {
     await eventually(async () => JSON.stringify(await marks()) !== before && !(await status()).busy, `Action ${name} completes and persists`);
   }
@@ -51,11 +54,11 @@ async function reset() {
   await ui().waitFor();
   await page.waitForTimeout(100);
 }
-async function toggleFromExtension() {
-  await worker.evaluate(async () => {
+async function toggleFromExtension(kind = 'notebook:toggle') {
+  await worker.evaluate(async kind => {
     const tabs = await chrome.tabs.query({ url: 'https://chatgpt.com/*' });
-    return chrome.tabs.sendMessage(tabs[0].id, { kind: 'notebook:toggle' });
-  });
+    return chrome.tabs.sendMessage(tabs[0].id, { kind });
+  }, kind);
 }
 
 test('Notebook browser extension behavior', async t => {
@@ -188,7 +191,7 @@ test('Notebook browser extension behavior', async t => {
     assert.equal(await page.locator('#p1').textContent(), '模型已经改写了整句。');
   });
 
-  await t.test('input selection and cross-message selection never offer editing actions', async () => {
+  await t.test('native input selection is untouched while cross-message page selection works', async () => {
     await reset();
     await page.locator('textarea').fill('输入框内容');
     await page.locator('textarea').evaluate(e => { e.focus(); e.select(); document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
@@ -196,10 +199,60 @@ test('Notebook browser extension behavior', async t => {
     assert.equal(await ui().locator('[data-action="hide"]').isVisible(), false);
     await page.evaluate(() => {
       const r = document.createRange(); r.setStart(document.querySelector('[data-message-id="user-1"] .whitespace-pre-wrap').firstChild, 0); r.setEnd(document.querySelector('#p1').firstChild, 4);
-      getSelection().removeAllRanges();getSelection().addRange(r);document.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));
+      getSelection().removeAllRanges();getSelection().addRange(r);document.querySelector('#p1').dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));
     });
     await page.waitForTimeout(120);
-    assert.equal(await ui().locator('[data-action="hide"]').isVisible(), false);
+    assert.equal(await ui().locator('[data-action="hide"]').isVisible(), true);
+    await action('highlight');
+    assert.equal(await page.evaluate(() => CSS.highlights.get('chat-notebook-yellow')?.size), 1);
+  });
+
+  await t.test('no permanent page controls; selection popup follows native Ask ChatGPT and dismisses', async () => {
+    await reset();
+    assert.equal(await ui().locator('.dock').count(), 0);
+    assert.equal(await ui().locator('button:visible').count(), 0);
+    await select('#p1', '重要结论');
+    await page.evaluate(() => {
+      const ask = document.createElement('button'); ask.id = 'native-ask'; ask.textContent = 'Ask ChatGPT';
+      ask.style.cssText = 'position:fixed;left:24px;top:50px;width:140px;height:36px;z-index:1000';
+      ask.addEventListener('mousedown', event => event.preventDefault());
+      document.body.append(ask);
+    });
+    await eventually(async () => {
+      const ask = await page.locator('#native-ask').boundingBox(), bar = await ui().locator('.toolbar').boundingBox();
+      return bar && bar.x >= ask.x + ask.width && Math.abs(bar.y - ask.y) < 2;
+    }, 'popup follows the native selection control');
+    await page.evaluate(() => { getSelection().removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); });
+    await ui().locator('.toolbar').waitFor({ state: 'hidden' });
+    assert.equal(await ui().locator('button:visible').count(), 0);
+  });
+
+  await t.test('unclassified multi-paragraph text with a link icon can be hidden and exactly restored', async () => {
+    await reset();
+    await page.evaluate(() => {
+      const section = document.createElement('section'); section.id = 'unclassified';
+      section.innerHTML = '<p>公开链接：<a href="#destination"><img id="mixed-icon" width="16" height="16" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">项目仓库</a>。</p><p><strong>任意正文</strong>都可以标记。</p>';
+      document.querySelector('main').append(section);
+    });
+    const original = await page.locator('#unclassified').innerHTML();
+    await select('#unclassified', '公开链接：项目仓库。任意正文都可以标记。');
+    await action('hide');
+    await page.locator('[data-notebook-first]').waitFor();
+    assert.equal(await page.locator('#mixed-icon').isVisible(), false);
+    await page.locator('[data-notebook-first]').click();
+    await eventually(async () => (await page.locator('#unclassified').innerHTML()) === original, 'unfold restores complete original markup and icon');
+    assert.equal(await page.locator('#mixed-icon').isVisible(), true);
+  });
+
+  await t.test('visible formula text does not require a special content eligibility rule', async () => {
+    await reset();
+    await page.evaluate(() => {
+      const p = document.createElement('p'); p.className = 'katex'; p.id = 'formula';
+      p.innerHTML = '<span class="katex-mathml" style="display:none">x^2</span><span id="visible-formula">x²</span>';
+      document.querySelector('main').append(p);
+    });
+    await select('#visible-formula', 'x²'); await action('highlight');
+    assert.equal(await page.evaluate(() => CSS.highlights.get('chat-notebook-yellow')?.size), 1);
   });
   assert.deepEqual(errors, []);
 });

@@ -7,15 +7,16 @@
   const PREFIX = 'notebook:conversation:';
   const ROOT_ID = 'chat-notebook-root';
   const HIGHLIGHT = 'chat-notebook-yellow';
+  const DOCUMENT_KEY = 'document:v1';
   const MESSAGE = '[data-message-author-role],[data-message-id]';
   const TURN = '[data-testid^="conversation-turn-"]';
   const CONTENT = '.markdown,.prose,[data-message-content],[data-testid="message-content"]';
   const ARTICLE = 'main article,main [role="article"],[role="main"] article,[role="main"] [role="article"]';
-  const EXCLUDED = 'button,textarea,input,select,script,style,svg,[contenteditable="true"],.katex,.MathJax';
+  const EXCLUDED = 'textarea,input,select,script,style,noscript,template,[contenteditable]:not([contenteditable="false"])';
   let enabled = true, state = { marks: [], history: [] }, path = location.pathname;
-  let host, shadow, style, toolbar, foldButton, toastNode, selected, foldSelection;
-  let sources = [], collapsed = [], renderTimer, selectTimer, toastTimer;
-  let busy = false, suppressSelectionUntil = 0, navigationVersion = 0, lastFoldBlock = null;
+  let host, shadow, style, toolbar, toastNode, selected;
+  let sources = [], collapsed = [], hiddenAssets = [], renderTimer, selectTimer, toastTimer;
+  let busy = false, suppressSelectionUntil = 0, navigationVersion = 0;
   let selectionOrigin = null;
   const externalEdits = new WeakSet();
   const keyFor = value => PREFIX + value;
@@ -98,11 +99,8 @@
     const startElement = range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer.parentElement : range.startContainer;
     const endElement = range.endContainer.nodeType === Node.TEXT_NODE ? range.endContainer.parentElement : range.endContainer;
     if (startElement?.closest?.(EXCLUDED) || endElement?.closest?.(EXCLUDED)) return null;
-    const info = messageRoot(startElement), last = messageRoot(endElement);
-    if (!info || !last || info.message !== last.message || !info.root.contains(range.startContainer) || !info.root.contains(range.endContainer)) return null;
-    const key = messageKey(info.message, info.root);
-    if (!key) return null;
-    const map = textMap(info.root);
+    if (!document.body.contains(range.startContainer) || !document.body.contains(range.endContainer)) return null;
+    const map = textMap(document.body);
     let start = Infinity, end = -1;
     for (const entry of map.nodes) {
       if (!range.intersectsNode(entry.node)) continue;
@@ -112,14 +110,12 @@
       start = Math.min(start, entry.start + a); end = Math.max(end, entry.start + b);
     }
     if (!Number.isFinite(start) || end <= start || !map.text.slice(start, end).trim()) return null;
-    // Do not apply an incomplete selection across formula renderings or embedded widgets.
-    if ([...info.root.querySelectorAll('.katex,.MathJax,iframe,img,video,canvas')].some(node => range.intersectsNode(node))) return null;
     const rects = [...range.getClientRects()];
     const bounding = range.getBoundingClientRect();
     const rect = bounding.width && bounding.height ? bounding : rects.filter(r => r.width && r.height).at(-1);
     if (!rect) return null;
     return {
-      messageKey: key, start, end, quote: map.text.slice(start, end),
+      messageKey: DOCUMENT_KEY, start, end, quote: map.text.slice(start, end),
       prefix: map.text.slice(Math.max(0, start - 48), start), suffix: map.text.slice(end, end + 48),
       rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
     };
@@ -159,6 +155,7 @@
   }
 
   function allMessages() {
+    // Compatibility lookup for old stored message anchors, never selection eligibility.
     const messages = new Map();
     for (const element of document.querySelectorAll(`${MESSAGE},${CONTENT},${TURN},${ARTICLE}`)) {
       if (element.matches(`${TURN},${ARTICLE}`) && element.querySelector(`${MESSAGE},${CONTENT}`)) continue;
@@ -183,9 +180,52 @@
     sources = [];
     for (const element of collapsed) element.removeAttribute('data-notebook-collapsed');
     collapsed = [];
+    for (const element of hiddenAssets) element.removeAttribute('data-notebook-asset-hidden');
+    hiddenAssets = [];
+  }
+
+  function documentPositions(mark, map, legacy) {
+    if (mark.messageKey === DOCUMENT_KEY) return resolve(mark, map.text);
+    const old = legacy.get(mark.messageKey);
+    const positions = old && resolve(mark, old.text);
+    const range = positions && domRange(old, ...positions);
+    if (!range) return null;
+    const first = map.nodes.find(entry => entry.node === range.startContainer);
+    const last = map.nodes.find(entry => entry.node === range.endContainer);
+    return first && last ? [first.start + range.startOffset, last.start + range.endOffset] : null;
+  }
+
+  function mergedHides(marks, map) {
+    const groups = [];
+    for (const mark of marks.filter(m => m.type === 'hide').sort((a, b) => a.start - b.start)) {
+      const previous = groups.at(-1);
+      if (previous && mark.start < previous.end) {
+        previous.end = Math.max(previous.end, mark.end); previous.ids.push(mark.id);
+        previous.quote = map.text.slice(previous.start, previous.end);
+      } else groups.push({ ...mark, ids: [mark.id] });
+    }
+    for (const group of groups) {
+      const first = map.nodes.find(entry => {
+        if (entry.start >= group.end || entry.end <= group.start || !entry.node.data.trim()) return false;
+        const range = document.createRange(); range.selectNodeContents(entry.node);
+        return [...range.getClientRects()].some(rect => rect.width && rect.height);
+      });
+      group.placeholderStart = first ? Math.max(group.start, first.start) : group.start;
+    }
+    return groups;
   }
 
   function applyHides(map, marks) {
+    for (const mark of marks) {
+      const range = domRange(map, mark.start, mark.end);
+      if (!range) continue;
+      for (const element of map.root.querySelectorAll('img,svg,video,canvas,iframe')) {
+        const assetRange = document.createRange(); assetRange.selectNode(element);
+        if (range.compareBoundaryPoints(Range.START_TO_START, assetRange) <= 0 && range.compareBoundaryPoints(Range.END_TO_END, assetRange) >= 0) {
+          element.setAttribute('data-notebook-asset-hidden', ''); hiddenAssets.push(element);
+        }
+      }
+    }
     for (const entry of map.nodes) {
       const segments = marks.filter(m => m.start < entry.end && m.end > entry.start)
         .map(m => ({ ...m, a: Math.max(0, m.start - entry.start), b: Math.min(entry.node.length, m.end - entry.start) }))
@@ -203,8 +243,10 @@
         }
         const span = document.createElement('span');
         span.dataset.notebookHidden = segment.id;
+        span.dataset.notebookIds = JSON.stringify(segment.ids || [segment.id]);
         span.textContent = value.slice(segment.a, segment.b);
-        if (segment.start >= entry.start && segment.start < entry.end) {
+        const placeholder = segment.placeholderStart ?? segment.start;
+        if (placeholder >= entry.start && placeholder < entry.end) {
           span.dataset.notebookFirst = '';
           span.setAttribute('role', 'button'); span.setAttribute('tabindex', '0');
           span.setAttribute('aria-label', '展开隐藏的文字');
@@ -233,7 +275,7 @@
     style = document.createElement('style'); style.dataset.notebookStyle = '';
     style.textContent = `
       ::highlight(${HIGHLIGHT}) { background-color: #f6d86b99; }
-      [data-notebook-hidden]:not([data-notebook-first]),[data-notebook-collapsed] { display:none !important; }
+      [data-notebook-hidden]:not([data-notebook-first]),[data-notebook-collapsed],[data-notebook-asset-hidden] { display:none !important; }
       [data-notebook-first] { display:inline-flex !important; align-items:center; justify-content:center; min-width:28px; height:20px; font-size:0 !important; line-height:0 !important; user-select:none !important; cursor:pointer; vertical-align:baseline; }
       [data-notebook-first]::before { content:'···'; display:inline-block; font:700 12px/18px system-ui; letter-spacing:2px; padding:0 7px; margin:0 3px; border:1px solid #9a978c55; border-radius:6px; color:inherit; background:#a19d8b18; vertical-align:2px; }
       [data-notebook-first]:hover::before { background:#e9c75e66; }
@@ -252,26 +294,20 @@
       :host{all:initial;color-scheme:light dark;--bg:light-dark(#fffefb,#252724);--fg:light-dark(#333930,#e9e9df);--line:light-dark(#dedfd6,#4c5047);--hover:light-dark(#f0f1e9,#3d4337);--green:light-dark(#3d5d3e,#a3c394);font:13px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:var(--fg)}
       *{box-sizing:border-box}button{appearance:none;font:inherit;color:inherit;border:0;background:none;cursor:pointer;border-radius:8px;padding:7px 10px;white-space:nowrap}button:hover{background:var(--hover)}button:focus-visible{outline:2px solid #a99b45;outline-offset:1px}button:disabled{opacity:.35;cursor:default}button:disabled:hover{background:none}[hidden]{display:none!important}
       .panel{pointer-events:auto;background:var(--bg);border:1px solid var(--line);box-shadow:0 4px 18px #0000000d;border-radius:12px;display:flex;align-items:center;padding:4px;gap:2px}
-      .dock{position:fixed;right:18px;bottom:22px}.brand{font-size:12px;padding:0 7px;color:var(--green);font-weight:650}.count{font-size:11px;color:var(--green);padding-right:5px}.divider{height:17px;width:1px;background:var(--line);margin:0 2px}
-      .toolbar{position:fixed;z-index:2}.toolbar button:first-child{color:var(--green)}.hint{font-size:11px;padding:0 7px;opacity:.6}.fold{position:fixed;pointer-events:auto;border:1px solid var(--line);background:var(--bg);padding:0;width:24px;height:24px;font-size:16px;line-height:20px;border-radius:6px;box-shadow:0 2px 8px #0001}
+      .divider{height:17px;width:1px;background:var(--line);margin:0 2px}
+      .toolbar{position:fixed;z-index:2;max-width:calc(100vw - 16px);flex-wrap:wrap}.toolbar button:first-child{color:var(--green)}
       .toast{position:fixed;bottom:77px;left:50%;transform:translateX(-50%);max-width:min(90vw,480px);pointer-events:none;padding:10px 16px;border:1px solid var(--line);border-radius:10px;background:var(--bg);box-shadow:0 4px 18px #0001;font-size:13px}
-      @media(max-width:850px){.dock{bottom:auto;top:65px;right:10px}.brand{display:none}.toolbar .hint{display:none}}
       </style>
       <div class="panel toolbar" role="toolbar" aria-label="整理选中文字" hidden>
         <button data-action="highlight" title="高亮选中文字">高亮</button>
         <button data-action="hide" title="将选中文字折叠为省略号">隐藏</button>
         <span class="divider"></span><button data-action="remove" title="清除选区内的标记">清除标记</button>
-      </div>
-      <button class="fold" data-action="fold" title="折叠这段文字" aria-label="折叠这段文字" hidden>−</button>
-      <div class="panel dock" role="toolbar" aria-label="对话笔记">
-        <span class="brand">对话笔记</span><span class="count"></span><span class="divider"></span>
-        <button data-action="show-selection" title="为当前选区显示高亮和隐藏按钮">标记选区</button>
         <button data-action="undo" title="撤销上一次笔记操作">撤销</button>
-        <button data-action="toggle" title="关闭笔记；Alt+Shift+N 或扩展图标重新开启">关闭</button>
       </div>
       <div class="toast" role="status" hidden></div>`;
-    toolbar = shadow.querySelector('.toolbar'); foldButton = shadow.querySelector('.fold'); toastNode = shadow.querySelector('.toast');
+    toolbar = shadow.querySelector('.toolbar'); toastNode = shadow.querySelector('.toast');
     shadow.addEventListener('pointerdown', event => { if (event.target.closest('button')) event.preventDefault(); });
+    shadow.addEventListener('mousedown', event => { if (event.target.closest('button')) event.preventDefault(); });
     shadow.addEventListener('click', event => {
       const action = event.target.closest('[data-action]')?.dataset.action;
       if (action) void perform(action);
@@ -282,9 +318,8 @@
 
   function updateUI() {
     if (!shadow) return;
-    shadow.querySelector('[data-action="undo"]').disabled = busy || !state.history?.length;
-    shadow.querySelector('.count').textContent = state.marks.length ? `${state.marks.length} 处` : '';
     for (const button of shadow.querySelectorAll('.toolbar button')) button.disabled = busy;
+    shadow.querySelector('[data-action="undo"]').disabled = busy || !state.history?.length;
   }
 
   function toast(message) {
@@ -296,32 +331,32 @@
   function render() {
     clearTimeout(renderTimer); observer.disconnect();
     const selection = enabled ? captureSelection() : null;
-    restoreHides(); lastFoldBlock = null;
+    restoreHides();
     if (globalThis.CSS?.highlights) CSS.highlights.delete(HIGHLIGHT);
     if (!enabled) {
-      host?.remove(); style?.remove(); host = shadow = toolbar = foldButton = toastNode = null;
-      selected = foldSelection = null; observe(); return;
+      host?.remove(); style?.remove(); host = shadow = toolbar = toastNode = null;
+      selected = null; observe(); return;
     }
     installStyle(); makeUI();
-    const messages = allMessages(), highlightRanges = [];
-    for (const [key, map] of messages) {
-      const resolved = state.marks.filter(m => m.messageKey === key).flatMap(mark => {
-        const positions = resolve(mark, map.text);
-        return positions ? [{ ...mark, start: positions[0], end: positions[1] }] : [];
-      });
-      applyHides(map, resolved.filter(m => m.type === 'hide'));
-      const fresh = textMap(map.root);
-      for (const mark of resolved.filter(m => m.type === 'highlight')) {
-        const range = domRange(fresh, mark.start, mark.end);
-        if (range) highlightRanges.push(range);
-      }
-      if (selection?.messageKey === key) {
-        const range = domRange(fresh, selection.start, selection.end);
-        if (range) { const nativeSelection = getSelection(); nativeSelection.removeAllRanges(); nativeSelection.addRange(range); }
-      }
+    const map = textMap(document.body), highlightRanges = [];
+    const legacy = state.marks.some(mark => mark.messageKey !== DOCUMENT_KEY) ? allMessages() : new Map();
+    const resolved = state.marks.flatMap(mark => {
+      const positions = documentPositions(mark, map, legacy);
+      return positions ? [{ ...mark, start: positions[0], end: positions[1] }] : [];
+    });
+    applyHides(map, mergedHides(resolved, map));
+    const fresh = textMap(document.body);
+    for (const mark of resolved.filter(m => m.type === 'highlight')) {
+      const range = domRange(fresh, mark.start, mark.end);
+      if (range) highlightRanges.push(range);
+    }
+    if (selection) {
+      const range = domRange(fresh, selection.start, selection.end);
+      if (range) { const nativeSelection = getSelection(); nativeSelection.removeAllRanges(); nativeSelection.addRange(range); }
     }
     if (globalThis.CSS?.highlights && globalThis.Highlight) CSS.highlights.set(HIGHLIGHT, new Highlight(...highlightRanges));
     updateUI(); observe();
+    if (toolbar && !toolbar.hidden) selectionChanged();
   }
 
   function scheduleRender() { clearTimeout(renderTimer); renderTimer = setTimeout(render, 120); }
@@ -346,23 +381,18 @@
     if (busy) return;
     if (action === 'toggle') { await mutate({ type: 'toggle' }, SETTINGS); return; }
     if (action === 'undo') { await mutate({ type: 'undo' }); return; }
-    if (action === 'show-selection') {
-      selectionOrigin = 'content'; suppressSelectionUntil = 0;
-      if (!captureSelection()) { toast('请先在一条消息的正文里划选文字。'); return; }
-      selectionChanged(); return;
-    }
-    const target = action === 'fold' ? foldSelection : selected;
+    const target = selected;
     if (!target) return;
-    if (!/\/c\/[^/]+/.test(path)) { toast('对话生成独立链接后，就可以保存整理记录。'); return; }
-    const map = allMessages().get(target.messageKey);
-    const positions = map && resolve(target, map.text);
+    const map = textMap(document.body);
+    const legacy = state.marks.some(mark => mark.messageKey !== DOCUMENT_KEY) ? allMessages() : new Map();
+    const positions = resolve(target, map.text);
     if (!positions) { toast('文字已变化，请重新划选。'); return; }
     const [start, end] = positions;
-    const overlaps = state.marks.filter(m => m.messageKey === target.messageKey).filter(m => {
-      const at = resolve(m, map.text); return at && at[0] < end && at[1] > start;
+    const overlaps = state.marks.filter(m => {
+      const at = documentPositions(m, map, legacy); return at && at[0] < end && at[1] > start;
     });
     suppressSelectionUntil = Date.now() + 500;
-    toolbar.hidden = true; foldButton.hidden = true;
+    toolbar.hidden = true;
     if (action === 'remove') {
       if (overlaps.length) await mutate({ type: 'remove', ids: overlaps.map(m => m.id) });
       else toast('选区内没有标记。');
@@ -370,8 +400,7 @@
     }
     const type = action === 'highlight' ? 'highlight' : 'hide';
     if (type === 'highlight' && !(globalThis.CSS?.highlights && globalThis.Highlight)) { toast('当前浏览器不支持高亮，请更新 Chrome / Edge。'); return; }
-    if (type === 'hide' && overlaps.some(m => m.type === 'hide')) { toast('选区包含已隐藏的文字，请先点省略号展开。'); return; }
-    const duplicate = overlaps.find(m => m.type === type && m.quote === target.quote && resolve(m, map.text)?.[0] === start);
+    const duplicate = overlaps.find(m => m.type === type && m.quote === target.quote && documentPositions(m, map, legacy)?.[0] === start);
     if (duplicate) { await mutate({ type: 'remove', ids: [duplicate.id] }); return; }
     const { rect, ...anchor } = target;
     const mark = { ...anchor, start, end, id: crypto.randomUUID(), type, createdAt: new Date().toISOString() };
@@ -388,7 +417,7 @@
       if (toolbar) toolbar.hidden = true;
       return;
     }
-    if (target && ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].includes(event?.type) && messageRoot(target)) {
+    if (target && ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].includes(event?.type)) {
       selectionOrigin = 'content';
       // A new gesture must not be swallowed by suppression for the previous edit.
       suppressSelectionUntil = 0;
@@ -401,52 +430,47 @@
       if (selected.rect.bottom < 0 || selected.rect.top > innerHeight) { toolbar.hidden = true; return; }
       toolbar.hidden = false;
       const width = toolbar.offsetWidth, height = toolbar.offsetHeight;
-      const left = Math.max(8, Math.min(innerWidth - width - 8, selected.rect.right - width));
-      // Leave the area below the selection available for the native Ask ChatGPT menu.
+      let left = Math.max(8, Math.min(innerWidth - width - 8, selected.rect.left));
       let top = selected.rect.top - height - 12;
       if (top < 8) top = Math.max(8, Math.min(innerHeight - height - 8, selected.rect.bottom + 10));
+      const native = [...document.querySelectorAll('button,[role="button"]')].find(button => {
+        if (!/^(Ask ChatGPT|询问\s*ChatGPT|问问\s*ChatGPT)$/i.test((button.getAttribute('aria-label') || button.textContent || '').trim())) return false;
+        const rect = button.getBoundingClientRect(); return rect.width > 0 && rect.height > 0;
+      });
+      if (native) {
+        const rect = native.getBoundingClientRect();
+        if (rect.right + width + 14 <= innerWidth) { left = rect.right + 6; top = rect.top; }
+        else if (rect.left - width - 6 >= 8) { left = rect.left - width - 6; top = rect.top; }
+        else { left = Math.max(8, Math.min(innerWidth - width - 8, rect.left)); top = rect.top - height - 6; }
+      }
+      top = Math.max(8, Math.min(innerHeight - height - 8, top));
       toolbar.style.left = `${left}px`; toolbar.style.top = `${top}px`;
-      if (foldButton) foldButton.hidden = true;
     }, 45);
   }
 
   document.addEventListener('selectionchange', selectionChanged, true);
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'focusin']) document.addEventListener(type, selectionChanged, true);
-  document.addEventListener('keyup', event => { if (event.key === 'Escape') { if (toolbar) toolbar.hidden = true; if (foldButton) foldButton.hidden = true; } else selectionChanged(event); }, true);
-  document.addEventListener('pointermove', event => {
-    if (!enabled || !foldButton || !toolbar?.hidden || busy) return;
-    if (event.composedPath().includes(host)) return;
-    const block = event.target.closest?.('p,li,h1,h2,h3,h4,h5,h6,pre,blockquote');
-    if (!block || !messageRoot(block) || block.closest(EXCLUDED) || block.closest('[data-notebook-hidden]')) { foldButton.hidden = true; return; }
-    if (block === lastFoldBlock && !foldButton.hidden) return;
-    lastFoldBlock = block;
-    const range = document.createRange(); range.selectNodeContents(block);
-    foldSelection = captureRange(range);
-    if (!foldSelection || !/\/c\/[^/]+/.test(path)) { foldButton.hidden = true; return; }
-    const rect = block.getBoundingClientRect();
-    foldButton.style.left = `${Math.max(4, rect.left - 30)}px`; foldButton.style.top = `${Math.max(4, rect.top + 3)}px`;
-    foldButton.hidden = false;
-  }, { passive: true });
+  document.addEventListener('keyup', event => { if (event.key === 'Escape') { if (toolbar) toolbar.hidden = true; } else selectionChanged(event); }, true);
   document.addEventListener('click', event => {
     const marker = event.target.closest?.('[data-notebook-first]');
     if (!enabled || !marker || busy) return;
     event.preventDefault(); event.stopPropagation();
-    void mutate({ type: 'remove', ids: [marker.dataset.notebookHidden] });
+    void mutate({ type: 'remove', ids: JSON.parse(marker.dataset.notebookIds || JSON.stringify([marker.dataset.notebookHidden])) });
   });
   document.addEventListener('keydown', event => {
     if (!enabled || !['Enter', ' '].includes(event.key)) return;
     const marker = event.target.closest?.('[data-notebook-first]');
-    if (marker) { event.preventDefault(); void mutate({ type: 'remove', ids: [marker.dataset.notebookHidden] }); }
+    if (marker) { event.preventDefault(); void mutate({ type: 'remove', ids: JSON.parse(marker.dataset.notebookIds || JSON.stringify([marker.dataset.notebookHidden])) }); }
   });
-  addEventListener('scroll', () => { selectionChanged(); if (foldButton) foldButton.hidden = true; }, { passive: true, capture: true });
-  addEventListener('resize', () => { selectionChanged(); if (foldButton) foldButton.hidden = true; });
+  addEventListener('scroll', () => selectionChanged(), { passive: true, capture: true });
+  addEventListener('resize', () => selectionChanged());
 
   async function navigate() {
     if (location.pathname === path) return;
     const version = ++navigationVersion;
     observer.disconnect(); restoreHides(); path = location.pathname;
-    selected = foldSelection = null; selectionOrigin = null;
-    if (toolbar) toolbar.hidden = true; if (foldButton) foldButton.hidden = true;
+    selected = null; selectionOrigin = null;
+    if (toolbar) toolbar.hidden = true;
     state = { marks: [], history: [] }; render();
     try {
       const saved = (await chrome.storage.local.get(currentKey()))[currentKey()];
@@ -466,7 +490,7 @@
     if (request?.kind === 'notebook:toggle') { mutate({ type: 'toggle' }, SETTINGS).then(ok => reply({ ok })); return true; }
     if (request?.kind === 'notebook:status') {
       reply({ enabled, count: state.marks.length, canUndo: !!state.history?.length, busy, path,
-        version: '0.1.1', diagnostics: { messageParts: allMessages().size,
+        version: '0.1.2', diagnostics: { scope: 'native-selection',
           selectionLength: getSelection()?.toString().length || 0,
           composerFocused: isEditor(document.activeElement), selectionOrigin,
           toolbarVisible: !!toolbar && !toolbar.hidden } });

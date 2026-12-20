@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.2
+
+- Remove the permanent corner dock and paragraph-hover button. Selection actions now appear next to the selection, adjacent to the native Ask ChatGPT control when available, and dismiss when the selection clears.
+- Use the browser's text range as the marking scope. Remove content-type, recognized-message, single-message and media-intersection eligibility checks; native editable fields retain their editing behavior.
+- Anchor new marks against page text and context. Keep message selectors only to replay existing v0.1.x records.
+- Hide fully selected inline media such as link favicons together with selected text; undo/unfold restores the original elements and markup.
+- Coalesce overlapping hidden ranges rather than refusing the next selection.
+- Keep the global toggle and an always-accessible undo action in the extension popup.
+- Update tests whose single-message rejection and permanent-control expectations were explicitly superseded by the requested interaction.
+
 ## 0.1.1
 
 Fixes for the reported first-use failure where selecting text only opens ChatGPT's native menu:

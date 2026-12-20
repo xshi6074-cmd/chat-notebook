@@ -85,7 +85,11 @@ async function setup(t, network = transport(), id = 'page', url = 'https://chatg
     await pause(70);
     assert.equal(root().querySelector('.toolbar').hidden, false);
   }
-  async function action(name) { root().querySelector(`[data-action="${name}"]`).click(); await pause(170); }
+  async function action(name) {
+    if (name === 'toggle') await network.message(id, { kind: 'notebook:toggle' });
+    else root().querySelector(`[data-action="${name}"]`).click();
+    await pause(170);
+  }
   return { window, document, network, select, action, root, send: kind => network.message(id, { kind }) };
 }
 
@@ -186,14 +190,16 @@ test('concurrent tabs serialize edits instead of overwriting each other', async 
   assert.equal(b.window.CSS.highlights.get('chat-notebook-yellow').size, 1);
 });
 
-test('cross-message selection offers no tools; original text remains untouched', async t => {
-  const { window, document, root } = await setup(t);
+test('one native selection can span multiple messages and be highlighted', async t => {
+  const { window, document, root, action } = await setup(t);
   const range = document.createRange();
   range.setStart(document.querySelector('.whitespace-pre-wrap').firstChild, 0);
   range.setEnd(document.querySelector('#p1').firstChild, 4);
   window.getSelection().removeAllRanges(); window.getSelection().addRange(range);
   document.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true })); await pause(100);
-  assert.equal(root().querySelector('.toolbar').hidden, true);
+  assert.equal(root().querySelector('.toolbar').hidden, false);
+  await action('highlight');
+  assert.equal(window.CSS.highlights.get('chat-notebook-yellow').size, 1);
   assert.equal(document.querySelectorAll('[data-notebook-hidden]').length, 0);
 });
 
@@ -269,7 +275,7 @@ test('article and markdown fallback works when message data attributes are absen
 });
 
 test('selection in a second markdown part does not fall back to the first part', async t => {
-  const { document, select, action, network } = await setup(t);
+  const { window, document, select, action, network } = await setup(t);
   const extra = document.createElement('div'); extra.className = 'markdown';
   extra.innerHTML = '<p id="second-part">另一块正文也需要可以高亮。</p>';
   document.querySelector('[data-message-id="assistant-1"]').append(extra); await pause(150);
@@ -277,7 +283,7 @@ test('selection in a second markdown part does not fall back to the first part',
   const saved = network.data()['notebook:conversation:/c/notebook-test'];
   assert.equal(saved.marks.length, 1);
   assert.equal(saved.marks[0].quote, '需要可以高亮');
-  assert.match(saved.marks[0].messageKey, /part/);
+  assert.equal(window.getSelection().toString(), '需要可以高亮');
 });
 
 test('a second deliberate selection works immediately after a mark', async t => {
@@ -301,17 +307,16 @@ test('an accessibility-hidden background remains selectable when it is visually 
   assert.equal(document.querySelector('[data-notebook-first]').textContent, '重要结论');
 });
 
-test('manual mark control can recover a valid range without a selection event', async t => {
-  const { window, document, root, action } = await setup(t);
-  const range = document.createRange(), text = document.querySelector('#p1').firstChild;
-  range.setStart(text, 2); range.setEnd(text, 6);
-  window.getSelection().removeAllRanges(); window.getSelection().addRange(range);
-  const manual = root().querySelector('[data-action="show-selection"]');
-  assert.ok(manual, 'An explicit selection action remains available');
-  manual.click(); await pause(70);
-  assert.equal(root().querySelector('.toolbar').hidden, false);
-  await action('highlight');
-  assert.equal(window.CSS.highlights.get('chat-notebook-yellow').size, 1);
+test('the page has no permanent corner controls and the selection toolbar dismisses', async t => {
+  const { window, document, root, select } = await setup(t);
+  assert.equal(root().querySelector('.dock'), null);
+  assert.equal(root().querySelector('[data-action="show-selection"]'), null);
+  assert.equal(root().querySelector('[data-action="toggle"]'), null);
+  assert.equal(root().querySelector('.toolbar').hidden, true);
+  await select('#p1', '重要结论');
+  window.getSelection().removeAllRanges();
+  document.dispatchEvent(new window.Event('selectionchange')); await pause(70);
+  assert.equal(root().querySelector('.toolbar').hidden, true);
 });
 
 test('plain semantic articles remain editable without message or markdown classes', async t => {
@@ -330,6 +335,77 @@ test('native handlers installed first cannot swallow both selectionchange and mo
     window.document.addEventListener('selectionchange', event => event.stopImmediatePropagation());
     window.document.querySelector('main').addEventListener('mouseup', event => event.stopPropagation());
   });
+  await select('#p1', '重要结论'); await action('highlight');
+  assert.equal(window.CSS.highlights.get('chat-notebook-yellow').size, 1);
+});
+
+test('selectable text needs no recognized message, article or markdown container', async t => {
+  const { document, select, action, window } = await setup(t);
+  const section = document.createElement('section'); section.id = 'unclassified';
+  section.textContent = '这段文字没有任何消息结构标记。';
+  document.body.append(section);
+  await select('#unclassified', '没有任何消息结构标记'); await action('highlight');
+  assert.equal(window.CSS.highlights.get('chat-notebook-yellow').size, 1);
+});
+
+test('link icons do not disqualify a range; hiding and undo also restore the icon', async t => {
+  const { document, select, action } = await setup(t);
+  const p = document.createElement('p'); p.id = 'icon-paragraph';
+  p.innerHTML = '公开链接：<a href="#destination"><img id="inline-icon" width="16" height="16" alt="">项目仓库</a>。';
+  document.querySelector('.markdown').append(p); await pause(150);
+  const before = p.innerHTML, icon = document.querySelector('#inline-icon');
+  await select('#icon-paragraph', '公开链接：项目仓库。'); await action('hide');
+  assert.equal(document.querySelector('#inline-icon'), icon);
+  assert.ok(icon.hasAttribute('data-notebook-asset-hidden'));
+  await action('undo'); assert.equal(p.innerHTML, before);
+});
+
+test('visible formula text and code are eligible native text selections', async t => {
+  const { document, select, action, window } = await setup(t);
+  const formula = document.createElement('span'); formula.className = 'katex';
+  formula.innerHTML = '<span class="katex-mathml" style="display:none">x^2</span><span id="formula-text">x²</span>';
+  document.querySelector('#p1').append(formula); await pause(150);
+  await select('#formula-text', 'x²'); await action('highlight');
+  await select('#code', 'const answer = 42;'); await action('highlight');
+  assert.equal(window.CSS.highlights.get('chat-notebook-yellow').size, 2);
+});
+
+test('the floating toolbar sits next to the native Ask ChatGPT control when present', async t => {
+  const { window, document, select, root } = await setup(t);
+  const ask = document.createElement('button'); ask.textContent = 'Ask ChatGPT';
+  ask.getBoundingClientRect = () => ({left:140,right:260,top:80,bottom:116,width:120,height:36});
+  document.body.append(ask);
+  await select('#p1', '重要结论');
+  const bar = root().querySelector('.toolbar');
+  assert.ok(parseFloat(bar.style.left) >= 260, 'toolbar follows native menu rather than the viewport corner');
+  assert.equal(parseFloat(bar.style.top), 80);
+  assert.equal(window.getSelection().toString(), '重要结论');
+});
+
+test('existing v0.1.1 message anchors still render after switching to page-wide selections', async t => {
+  const network = transport(), seed = network.chromeFor('seed');
+  await seed.storage.local.set({ 'notebook:conversation:/c/notebook-test': { marks: [{
+    id: 'legacy-mark', type: 'highlight', messageKey: 'id:assistant-1', start: 3, end: 7,
+    quote: '重要结论', prefix: '保留', suffix: '，隐藏重复废话，让原生评论照常使用。',
+  }], history: [] } });
+  network.detach('seed');
+  const { window } = await setup(t, network);
+  const ranges = [...window.CSS.highlights.get('chat-notebook-yellow')];
+  assert.equal(ranges.length, 1); assert.equal(ranges[0].toString(), '重要结论');
+});
+
+test('overlapping hides combine visually and unfolding restores the complete original', async t => {
+  const { document, select, action } = await setup(t);
+  const p = document.querySelector('#p1'), original = p.innerHTML;
+  await select('#p1', '重要结论'); await action('hide');
+  await select('#p1', '保留重要结论，隐藏重复废话，让原生评论照常使用。'); await action('hide');
+  assert.equal(document.querySelectorAll('[data-notebook-first]').length, 1);
+  document.querySelector('[data-notebook-first]').click(); await pause(170);
+  assert.equal(p.innerHTML, original);
+});
+
+test('a new chat does not need a generated conversation URL before marking', async t => {
+  const { window, select, action } = await setup(t, transport(), 'new-chat', 'https://chatgpt.com/');
   await select('#p1', '重要结论'); await action('highlight');
   assert.equal(window.CSS.highlights.get('chat-notebook-yellow').size, 1);
 });
